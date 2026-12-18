@@ -1,6 +1,7 @@
 from copy import copy
 from enum import Enum, auto
 from itertools import count
+from time import perf_counter
 
 from nanovllm.sampling_params import SamplingParams
 
@@ -29,6 +30,9 @@ class Sequence:
         self.temperature = sampling_params.temperature
         self.max_tokens = sampling_params.max_tokens
         self.ignore_eos = sampling_params.ignore_eos
+        self.arrival_time = perf_counter()  # 请求进入引擎的时间，排队等待也算在内
+        self.token_times: list[float] = []  # 没生成一个输出token，追加一个时间戳
+        self.num_preemptions = 0    # 这个请求累计被抢占多少次，下一段接入
 
     def __len__(self):
         return self.num_tokens
@@ -68,6 +72,7 @@ class Sequence:
         self.token_ids.append(token_id)
         self.last_token = token_id
         self.num_tokens += 1
+        self.token_times.append(perf_counter())
 
     def __getstate__(self):
         last_state = self.last_token if not self.is_prefill else self.token_ids

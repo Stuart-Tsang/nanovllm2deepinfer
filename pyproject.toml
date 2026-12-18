@@ -27,8 +27,10 @@ where = ["."]
 include = ["nanovllm*"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 norecursedirs = ["reference", ".git"]
+markers = ["gpu: integration tests requiring CUDA and a local model"]
 
 [tool.ruff]
 extend-exclude = ["reference"]

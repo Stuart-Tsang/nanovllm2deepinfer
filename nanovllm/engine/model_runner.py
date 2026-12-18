@@ -10,6 +10,7 @@ from nanovllm.models.qwen3 import Qwen3ForCausalLM
 from nanovllm.layers.sampler import Sampler
 from nanovllm.utils.context import set_context, get_context, reset_context
 from nanovllm.utils.loader import load_model
+from time import perf_counter
 
 
 class ModelRunner:
@@ -31,6 +32,7 @@ class ModelRunner:
         self.model = Qwen3ForCausalLM(hf_config)
         load_model(self.model, config.model)
         self.sampler = Sampler()
+        self.cuda_events = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
         self.warmup_model()
         self.allocate_kv_cache()
         if not self.enforce_eager:
@@ -212,10 +214,32 @@ class ModelRunner:
             return self.model.compute_logits(graph_vars["outputs"][:bs])
 
     def run(self, seqs: list[Sequence], is_prefill: bool) -> list[int]:
+        event_forward, event_sample, event_end = self.cuda_events
+        stream = torch.cuda.current_stream()
+
+        t0 = perf_counter()
         input_ids, positions = self.prepare_prefill(seqs) if is_prefill else self.prepare_decode(seqs)
         temperatures = self.prepare_sample(seqs) if self.rank == 0 else None
+        t1 = perf_counter()
+        event_forward.record(stream)
         logits = self.run_model(input_ids, positions, is_prefill)
-        token_ids = self.sampler(logits, temperatures).tolist() if self.rank == 0 else None
+        event_sample.record(stream)
+        t2 = perf_counter()
+        
+        token_ids = None
+        if self.rank == 0:
+            sampled = self.sampler(logits, temperatures)
+            event_end.record(stream)
+            token_ids = sampled.tolist()
+            t3 = perf_counter()
+            self.last_timing = dict(
+                cpu_prepare=t1 - t0,
+                cpu_launch=t2 - t1,
+                cpu_sample_wait=t3 - t2,
+                gpu_forward=event_forward.elapsed_time(event_sample) / 1000,
+                gpu_sample=event_sample.elapsed_time(event_end) / 1000,
+            )
+
         reset_context()
         return token_ids
 
